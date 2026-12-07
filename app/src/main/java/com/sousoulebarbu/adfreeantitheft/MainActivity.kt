@@ -8,8 +8,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.CountDownTimer
-import android.os.Handler
-import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.View
@@ -28,16 +27,11 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "AntiTheftDebug"
-        private const val KEY_UI_STATE = "KEY_UI_STATE"
-        private const val CALIBRATION_MS = 3000L
-        private const val CALIBRATION_SEC = 3
         const val EXTRA_SKIP_DND_CHECK = "EXTRA_SKIP_DND_CHECK"
     }
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var settingsRepository: SettingsRepository
-    private val stateHandler = Handler(Looper.getMainLooper())
-    private var currentState: UIState = UIState.INACTIVE
     private var countDownTimer: CountDownTimer? = null
 
     private lateinit var biometricHelper: BiometricHelper
@@ -71,41 +65,32 @@ class MainActivity : AppCompatActivity() {
             onBiometricSuccess()
         }
 
-        if (savedInstanceState != null) {
-            val savedStateName =
-                savedInstanceState.getString(KEY_UI_STATE, UIState.INACTIVE.name)
-
-            currentState = try {
-                UIState.valueOf(savedStateName)
-            } catch (_: IllegalArgumentException) {
-                UIState.INACTIVE
-            }
-        }
-
         lifecycleScope.launch {
             val settings = settingsRepository.getSettingsSnapshot()
-            if (!settings.onboardingCompleted) {
+            if (!settings.onboardingCompleted && !AppGuard.isProtected()) {
                 startActivity(Intent(this@MainActivity, OnboardingActivity::class.java))
             }
         }
 
-        checkAlarmIntent(intent)
+        readLaunchOptions(intent)
 
         binding.btnMainAction.setOnClickListener {
-            handleMainActionClick()
+            biometricHelper.authenticate()
         }
 
-        updateUI(currentState)
+        lifecycleScope.launch {
+            AppGuard.state.collect(::showProtectionState)
+        }
     }
 
     override fun onResume() {
         super.onResume()
 
         // Test DND : exécuté une seule fois par lancement, une fois l'onboarding terminé.
-        if (dndAlarmCheckPending) {
+        if (dndAlarmCheckPending && !AppGuard.isProtected()) {
             lifecycleScope.launch {
                 val settings = settingsRepository.getSettingsSnapshot()
-                if (settings.onboardingCompleted) {
+                if (settings.onboardingCompleted && !AppGuard.isProtected()) {
                     dndAlarmCheckPending = false
                     if (!settings.ignoreAlarmBlockedAlways) {
                         checkDndAlarmStream()
@@ -140,30 +125,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun handleMainActionClick() {
-        when (currentState) {
-            UIState.INACTIVE -> {
-                Log.d(TAG, "Clic sur Activer -> Demande biométrique")
-                biometricHelper.authenticate()
-            }
-
-            UIState.DELAY, UIState.CALIBRATING, UIState.ACTIVE, UIState.ALARM -> {
-                Log.d(TAG, "Clic sur Désactiver en état $currentState -> Demande biométrique")
-                biometricHelper.authenticate()
-            }
-        }
-    }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        checkAlarmIntent(intent)
+        readLaunchOptions(intent)
     }
 
-    private fun checkAlarmIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra("ALARM_TRIGGERED", false) == true) {
-            transitionToState(UIState.ALARM)
-        }
+    private fun readLaunchOptions(intent: Intent?) {
         if (intent?.getBooleanExtra(EXTRA_SKIP_DND_CHECK, false) == true) {
             dndAlarmCheckPending = false
         }
@@ -184,72 +152,38 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onBiometricSuccess() {
-        if (currentState == UIState.INACTIVE) {
-            transitionToState(UIState.DELAY)
+        if (AppGuard.isProtected()) {
+            AppGuard.setState(UIState.INACTIVE)
+            stopService(Intent(this, AntiTheftService::class.java))
         } else {
-            stopMonitoringAndReset()
-        }
-    }
-
-    private fun stopMonitoringAndReset() {
-        cancelScheduledTransitions()
-
-        val serviceIntent = Intent(this, AntiTheftService::class.java).apply {
-            action = AntiTheftService.ACTION_STOP_SERVICE
-        }
-
-        startService(serviceIntent)
-
-        currentState = UIState.INACTIVE
-        updateUI(currentState)
-
-        Log.d(TAG, "Surveillance annulée. Retour à l'état INACTIVE.")
-    }
-
-    private fun transitionToState(newState: UIState) {
-        val previousState = currentState
-        cancelScheduledTransitions()
-
-        currentState = newState
-        updateUI(currentState)
-
-        Log.d(TAG, "Changement d'état : $previousState -> $newState")
-
-        when (newState) {
-            UIState.DELAY -> {
-                lifecycleScope.launch {
-                    val settings = settingsRepository.getSettingsSnapshot()
-                    val delaySec = settings.placementDelaySec
-                    val delayMs = delaySec * 1000L
-                    Log.d(TAG, "Délai de placement configuré : $delaySec s ($delayMs ms)")
-
-                    startCountdown(delayMs, delaySec) {
-                        transitionToState(UIState.CALIBRATING)
-                    }
+            lifecycleScope.launch {
+                val settings = settingsRepository.getSettingsSnapshot()
+                if (!AppGuard.isProtected()) {
+                    AppGuard.setState(UIState.DELAY, settings.placementDelaySec * 1000L)
                 }
             }
-
-            UIState.CALIBRATING -> {
-                val serviceIntent = Intent(this, AntiTheftService::class.java).apply {
-                    action = AntiTheftService.ACTION_START_MONITORING
-                }
-
-                ContextCompat.startForegroundService(this, serviceIntent)
-
-                startCountdown(CALIBRATION_MS, CALIBRATION_SEC) {
-                    transitionToState(UIState.ACTIVE)
-                }
-            }
-
-            UIState.ACTIVE, UIState.ALARM, UIState.INACTIVE -> Unit
         }
     }
 
-    private fun startCountdown(totalMs: Long, totalSec: Int, onFinish: () -> Unit) {
-        binding.tvCountdown.visibility = View.VISIBLE
-        binding.tvCountdown.text = totalSec.toString()
-
+    private fun showProtectionState(state: AppGuard.ProtectionState) {
         countDownTimer?.cancel()
+        countDownTimer = null
+        updateUI(state.phase)
+
+        val deadlineMs = state.deadlineMs ?: return
+        startCountdown((deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)) {
+            if (state.phase == UIState.DELAY && AppGuard.state.value == state) {
+                AppGuard.setState(UIState.CALIBRATING)
+                val intent = Intent(this, AntiTheftService::class.java)
+                ContextCompat.startForegroundService(this, intent)
+            }
+        }
+    }
+
+    private fun startCountdown(totalMs: Long, onFinish: () -> Unit) {
+        binding.tvCountdown.visibility = View.VISIBLE
+        binding.tvCountdown.text = ((totalMs + 999L) / 1000L).toString()
+
         countDownTimer = object : CountDownTimer(totalMs, 1000L) {
             override fun onTick(millisUntilFinished: Long) {
                 val secondsLeft = ((millisUntilFinished + 999L) / 1000L).toInt()
@@ -262,13 +196,8 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    override fun onSaveInstanceState(outState: Bundle) {
-        outState.putString(KEY_UI_STATE, currentState.name)
-        super.onSaveInstanceState(outState)
-    }
-
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (currentState != UIState.INACTIVE &&
+        if (AppGuard.isProtected() &&
             (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
                     keyCode == KeyEvent.KEYCODE_VOLUME_MUTE)
         ) {
@@ -277,12 +206,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         return super.onKeyDown(keyCode, event)
-    }
-
-    private fun cancelScheduledTransitions() {
-        stateHandler.removeCallbacksAndMessages(null)
-        countDownTimer?.cancel()
-        countDownTimer = null
     }
 
     private fun setCircleStyles(
@@ -316,9 +239,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateUI(state: UIState) {
-        // Synchronise la phase globale (détermine si l'app peut être tuée en arrière-plan).
-        AppGuard.phase = AppGuard.Phase.valueOf(state.name)
-
         val colorGreen = ContextCompat.getColor(this, R.color.state_green)
         val colorRed = ContextCompat.getColor(this, R.color.state_red)
         val colorOrange = ContextCompat.getColor(this, R.color.state_orange)
@@ -394,7 +314,7 @@ class MainActivity : AppCompatActivity() {
                 binding.tvStatus.setTextColor(textPrimary)
 
                 binding.tvCountdown.setTextColor(colorOrange)
-                binding.tvCountdown.visibility = View.VISIBLE
+                binding.tvCountdown.visibility = View.GONE
             }
 
             UIState.ACTIVE -> {
@@ -417,6 +337,28 @@ class MainActivity : AppCompatActivity() {
                 binding.tvStatus.setTextColor(textPrimary)
 
                 binding.tvCountdown.visibility = View.GONE
+            }
+
+            UIState.ALARM_PENDING -> {
+                binding.btnSettings.visibility = View.GONE
+
+                setCircleStyles(
+                    haloColor = ColorUtils.setAlphaComponent(colorOrange, (0.20 * 255).toInt()),
+                    ringColor = ColorUtils.setAlphaComponent(colorOrange, (0.90 * 255).toInt()),
+                    discFillColor = colorOrange
+                )
+
+                binding.ivButtonIcon.setImageResource(R.drawable.ic_alarm_pending)
+                binding.ivButtonIcon.imageTintList = null
+
+                binding.tvButtonLabel.text = getString(R.string.btn_cancel_alarm)
+                binding.tvButtonLabel.setTextColor(textOnRed)
+                binding.tvButtonLabel.visibility = View.VISIBLE
+
+                binding.tvStatus.text = getString(R.string.status_alarm_pending)
+                binding.tvStatus.setTextColor(textPrimary)
+
+                binding.tvCountdown.setTextColor(colorOrange)
             }
 
             UIState.ALARM -> {
@@ -444,7 +386,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        cancelScheduledTransitions()
+        countDownTimer?.cancel()
         super.onDestroy()
     }
 }

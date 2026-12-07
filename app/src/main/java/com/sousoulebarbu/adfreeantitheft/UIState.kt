@@ -5,5 +5,6 @@ enum class UIState {
     DELAY,
     CALIBRATING,
     ACTIVE,
+    ALARM_PENDING,
     ALARM
 }

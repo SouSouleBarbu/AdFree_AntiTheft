@@ -84,6 +84,14 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
+        binding.btnAlarmDelayMinus.setOnClickListener {
+            lifecycleScope.launch { settingsRepository.adjustAlarmCancellationDelaySec(-1) }
+        }
+
+        binding.btnAlarmDelayPlus.setOnClickListener {
+            lifecycleScope.launch { settingsRepository.adjustAlarmCancellationDelaySec(1) }
+        }
+
         binding.sliderSensitivity.addOnChangeListener { _, value, _ ->
             binding.tvSensitivityValue.text =
                 getString(R.string.settings_sensitivity_value, value)
@@ -168,6 +176,12 @@ class SettingsActivity : AppCompatActivity() {
                 currentPlacementDelaySec = settings.placementDelaySec
                 binding.tvDelayValue.text =
                     getString(R.string.settings_placement_delay_value, settings.placementDelaySec)
+
+                val alarmDelaySec = settings.alarmCancellationDelaySec
+                binding.tvAlarmDelayValue.text =
+                    getString(R.string.settings_placement_delay_value, alarmDelaySec)
+                binding.btnAlarmDelayMinus.isEnabled = alarmDelaySec > 0
+                binding.btnAlarmDelayPlus.isEnabled = alarmDelaySec < 10
 
                 binding.sliderSensitivity.value = settings.sensitivityLimit
                 binding.tvSensitivityValue.text =

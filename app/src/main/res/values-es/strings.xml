@@ -61,4 +61,10 @@
     <string name="alarm_blocked_ignore_once">Ignorer cette fois</string>
     <string name="alarm_blocked_ignore_always">Toujours Ignorer</string>
     <string name="alarm_blocked_stop_alarm">Arrêter l\'alarme</string>
+    <string name="btn_cancel_alarm">Cancelar alarma</string>
+    <string name="status_alarm_pending">Actividad sospechosa detectada</string>
+    <string name="notification_alert_channel_name">Alertas antirrobo</string>
+    <string name="notif_alarm_pending">Actividad sospechosa detectada. Toca para cancelar la alarma.</string>
+    <string name="settings_alarm_delay_title">Tiempo para cancelar la alarma</string>
+    <string name="settings_alarm_delay_desc">Tiempo para autenticarte tras la detección, antes de que suene la sirena. Con 0 s, la sirena suena de inmediato.</string>
 </resources>

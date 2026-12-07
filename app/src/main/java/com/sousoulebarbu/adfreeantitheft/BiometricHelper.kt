@@ -1,7 +1,10 @@
 package com.sousoulebarbu.adfreeantitheft
 
+import android.app.Activity
+import android.app.KeyguardManager
 import android.util.Log
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -14,9 +17,18 @@ class BiometricHelper(
 
     private companion object {
         private const val TAG = "AntiTheftDebug"
+        private const val ALLOWED_AUTHENTICATORS =
+            BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL
     }
 
     private val executor = ContextCompat.getMainExecutor(activity)
+    private val keyguardManager = activity.getSystemService(KeyguardManager::class.java)
+    private val confirmCredential = activity.registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) onSuccess()
+    }
     private val biometricPrompt: BiometricPrompt
     private val promptInfo: BiometricPrompt.PromptInfo
 
@@ -56,23 +68,30 @@ class BiometricHelper(
             .setSubtitle(activity.getString(R.string.biometric_subtitle))
             // BiometricPrompt interdit DEVICE_CREDENTIAL combiné à un negative button :
             // l'annulation reste possible via le système (icône/geste retour).
-            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+            .setAllowedAuthenticators(ALLOWED_AUTHENTICATORS)
             .build()
     }
 
+    @Suppress("DEPRECATION")
     fun authenticate() {
         val biometricManager = BiometricManager.from(activity)
-        val allowed = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        val canAuthenticate = biometricManager.canAuthenticate(allowed)
-
-        if (canAuthenticate == BiometricManager.BIOMETRIC_SUCCESS) {
+        if (biometricManager.canAuthenticate(ALLOWED_AUTHENTICATORS) == BiometricManager.BIOMETRIC_SUCCESS) {
             biometricPrompt.authenticate(promptInfo)
-        } else {
-            Log.d(TAG, "Biométrie indisponible sur cet appareil. Contournement automatique.")
-            Toast.makeText(activity, activity.getString(R.string.biometric_not_available), Toast.LENGTH_LONG).show()
-            onSuccess()
+            return
         }
+
+        if (keyguardManager.isDeviceSecure) {
+            val credentialIntent = keyguardManager.createConfirmDeviceCredentialIntent(
+                activity.getString(R.string.biometric_title),
+                activity.getString(R.string.biometric_subtitle)
+            )
+            if (credentialIntent != null) {
+                confirmCredential.launch(credentialIntent)
+                return
+            }
+        }
+
+        Toast.makeText(activity, R.string.biometric_not_available, Toast.LENGTH_LONG).show()
+        if (!keyguardManager.isDeviceSecure) onSuccess()
     }
 }

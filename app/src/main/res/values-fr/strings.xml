@@ -62,4 +62,10 @@
     <string name="alarm_blocked_ignore_once">Ignorer cette fois</string>
     <string name="alarm_blocked_ignore_always">Toujours Ignorer</string>
     <string name="alarm_blocked_stop_alarm">Arrêter l\'alarme</string>
+    <string name="btn_cancel_alarm">Annuler l\'alarme</string>
+    <string name="status_alarm_pending">Activité suspecte détectée</string>
+    <string name="notification_alert_channel_name">Alertes antivol</string>
+    <string name="notif_alarm_pending">Activité suspecte détectée. Appuyez pour annuler l\'alarme.</string>
+    <string name="settings_alarm_delay_title">Délai d\'annulation de l\'alarme</string>
+    <string name="settings_alarm_delay_desc">Temps pour vous authentifier après une détection, avant que la sirène retentisse. À 0 s, la sirène se déclenche immédiatement.</string>
 </resources>

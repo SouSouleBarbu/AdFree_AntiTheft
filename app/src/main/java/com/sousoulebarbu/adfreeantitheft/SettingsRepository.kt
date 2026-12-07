@@ -20,6 +20,7 @@ val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "an
 
 data class AppSettings(
     val placementDelaySec: Int = DEFAULT_PLACEMENT_DELAY_SEC,
+    val alarmCancellationDelaySec: Int = DEFAULT_ALARM_CANCELLATION_DELAY_SEC,
     val sensitivityLimit: Float = DEFAULT_SENSITIVITY_LIMIT,
     val consecutiveExceededCount: Int = DEFAULT_CONSECUTIVE_EXCEEDED_COUNT,
     val checkIntervalMs: Long = DEFAULT_CHECK_INTERVAL_MS,
@@ -29,6 +30,7 @@ data class AppSettings(
 ) {
     companion object {
         const val DEFAULT_PLACEMENT_DELAY_SEC = 3
+        const val DEFAULT_ALARM_CANCELLATION_DELAY_SEC = 1
         const val DEFAULT_SENSITIVITY_LIMIT = 1.5f
         const val DEFAULT_CONSECUTIVE_EXCEEDED_COUNT = 5
         const val DEFAULT_CHECK_INTERVAL_MS = 50L
@@ -42,6 +44,7 @@ class SettingsRepository(private val context: Context) {
 
     private companion object {
         val KEY_PLACEMENT_DELAY_SEC = intPreferencesKey("placement_delay_sec")
+        val KEY_ALARM_CANCELLATION_DELAY_SEC = intPreferencesKey("alarm_cancellation_delay_sec")
         val KEY_SENSITIVITY_LIMIT = floatPreferencesKey("sensitivity_limit")
         val KEY_CONSECUTIVE_EXCEEDED_COUNT = intPreferencesKey("consecutive_exceeded_count")
         val KEY_CHECK_INTERVAL_MS = longPreferencesKey("check_interval_ms")
@@ -62,6 +65,8 @@ class SettingsRepository(private val context: Context) {
             AppSettings(
                 placementDelaySec = preferences[KEY_PLACEMENT_DELAY_SEC]
                     ?: AppSettings.DEFAULT_PLACEMENT_DELAY_SEC,
+                alarmCancellationDelaySec = preferences[KEY_ALARM_CANCELLATION_DELAY_SEC]
+                    ?: AppSettings.DEFAULT_ALARM_CANCELLATION_DELAY_SEC,
                 sensitivityLimit = preferences[KEY_SENSITIVITY_LIMIT]
                     ?: AppSettings.DEFAULT_SENSITIVITY_LIMIT,
                 consecutiveExceededCount = preferences[KEY_CONSECUTIVE_EXCEEDED_COUNT]
@@ -88,6 +93,14 @@ class SettingsRepository(private val context: Context) {
         val clampedValue = value.coerceIn(1.1f, 2.0f)
         context.dataStore.edit { preferences ->
             preferences[KEY_SENSITIVITY_LIMIT] = clampedValue
+        }
+    }
+
+    suspend fun adjustAlarmCancellationDelaySec(delta: Int) {
+        context.dataStore.edit { preferences ->
+            val current = preferences[KEY_ALARM_CANCELLATION_DELAY_SEC]
+                ?: AppSettings.DEFAULT_ALARM_CANCELLATION_DELAY_SEC
+            preferences[KEY_ALARM_CANCELLATION_DELAY_SEC] = (current + delta).coerceIn(0, 10)
         }
     }
 

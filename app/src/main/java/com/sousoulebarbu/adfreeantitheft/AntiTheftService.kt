@@ -1,6 +1,6 @@
 package com.sousoulebarbu.adfreeantitheft
 
-import android.app.Notification
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -24,16 +25,16 @@ class AntiTheftService : Service() {
     companion object {
         private const val TAG = "AntiTheftDebug"
         private const val CHANNEL_ID = "anti_theft_channel"
+        private const val ALERT_CHANNEL_ID = "anti_theft_alerts"
         private const val NOTIF_ID = 1001
-
-        const val ACTION_START_MONITORING = "ACTION_START_MONITORING"
-        const val ACTION_TRIGGER_ALARM = "ACTION_TRIGGER_ALARM"
-        const val ACTION_STOP_SERVICE = "ACTION_STOP_SERVICE"
+        private const val ALERT_NOTIF_ID = 1002
+        private const val CALIBRATION_MS = 3000L
     }
 
     private lateinit var motionDetector: MotionDetector
     private lateinit var settingsRepository: SettingsRepository
     private var cableUnplugAlarmEnabled = true
+    private var alarmCancellationDelaySec = AppSettings.DEFAULT_ALARM_CANCELLATION_DELAY_SEC
 
     private val alarmController = AlarmController(this, TAG)
 
@@ -42,13 +43,23 @@ class AntiTheftService : Service() {
     private val handler = Handler(Looper.getMainLooper())
 
     private val calibrationRunnable = Runnable {
+        if (AppGuard.state.value.phase != UIState.CALIBRATING) return@Runnable
+
         motionDetector.stopCalibrationAndCompute()
+        AppGuard.setState(UIState.ACTIVE)
         motionDetector.startMonitoring()
         if (cableUnplugAlarmEnabled) {
             registerPowerReceiver()
         }
         Log.d(TAG, "Service : Passé en surveillance active. (Écoute câble: $cableUnplugAlarmEnabled)")
     }
+
+    private val pendingAlarmRunnable = Runnable {
+        if (AppGuard.state.value.phase == UIState.ALARM_PENDING) {
+            startAlarm()
+        }
+    }
+
     private fun registerPowerReceiver() {
         if (isPowerReceiverRegistered) return
 
@@ -71,10 +82,11 @@ class AntiTheftService : Service() {
             }
         }
     }
+
     override fun onCreate() {
         super.onCreate()
 
-        createNotificationChannel()
+        createNotificationChannels()
 
         settingsRepository = SettingsRepository(this)
         motionDetector = MotionDetector(this) {
@@ -90,90 +102,82 @@ class AntiTheftService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action ?: ACTION_START_MONITORING
-
-        if (action == ACTION_STOP_SERVICE) {
-            cleanUpResources()
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
         startForeground(
             NOTIF_ID,
-            createNotification(getString(R.string.notif_surveillance_active))
+            createNotification(CHANNEL_ID, R.string.notif_surveillance_active).build()
         )
 
-        when (action) {
-            ACTION_START_MONITORING -> {
-                val settings = runBlocking(Dispatchers.IO) {
-                    settingsRepository.getSettingsSnapshot()
-                }
-                cableUnplugAlarmEnabled = settings.cableUnplugAlarmEnabled
-                motionDetector.updateConfig(
-                    sensitivityLimit = settings.sensitivityLimit,
-                    requiredCount = settings.consecutiveExceededCount,
-                    checkIntervalMs = settings.checkIntervalMs
-                )
-
-                Log.d(
-                    TAG,
-                    "Service : Démarrage calibration avec sensibilité=%.2f, détections=%d, intervalle=%d ms, câble=%b"
-                        .format(
-                            settings.sensitivityLimit,
-                            settings.consecutiveExceededCount,
-                            settings.checkIntervalMs,
-                            settings.cableUnplugAlarmEnabled
-                        )
-                )
-
-                handler.removeCallbacks(calibrationRunnable)
-                motionDetector.startCalibration()
-                handler.postDelayed(calibrationRunnable, 3000)
-            }
-
-            ACTION_TRIGGER_ALARM -> triggerAlarm()
+        val settings = runBlocking(Dispatchers.IO) {
+            settingsRepository.getSettingsSnapshot()
         }
+        cableUnplugAlarmEnabled = settings.cableUnplugAlarmEnabled
+        alarmCancellationDelaySec = settings.alarmCancellationDelaySec
+        motionDetector.updateConfig(
+            sensitivityLimit = settings.sensitivityLimit,
+            requiredCount = settings.consecutiveExceededCount,
+            checkIntervalMs = settings.checkIntervalMs
+        )
+
+        handler.removeCallbacks(calibrationRunnable)
+        motionDetector.startCalibration()
+        AppGuard.setState(UIState.CALIBRATING, CALIBRATION_MS)
+        handler.postDelayed(calibrationRunnable, CALIBRATION_MS)
 
         return START_STICKY
     }
 
     private fun triggerAlarm() {
-        if (alarmController.isRinging) return
+        // Seule la première détection lance le délai.
+        if (AppGuard.state.value.phase != UIState.ACTIVE) return
 
-        AppGuard.phase = AppGuard.Phase.ALARM
+        val delayMs = alarmCancellationDelaySec * 1000L
+        if (delayMs == 0L) {
+            startAlarm()
+        } else {
+            AppGuard.setState(UIState.ALARM_PENDING, delayMs)
+            handler.postDelayed(pendingAlarmRunnable, delayMs)
+            notifyAlert(R.string.notif_alarm_pending, openOnLockScreen = true)
+        }
+    }
+
+    private fun startAlarm() {
+        val wasPending = AppGuard.state.value.phase == UIState.ALARM_PENDING
+        AppGuard.setState(UIState.ALARM)
 
         Log.e(TAG, "Service : DÉCLENCHEMENT DE L'ALARME !")
 
         alarmController.start()
+        notifyAlert(R.string.notif_alarm_triggered, openOnLockScreen = !wasPending)
+    }
 
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra("ALARM_TRIGGERED", true)
-        }
-
-        startActivity(openIntent)
+    private fun notifyAlert(contentRes: Int, openOnLockScreen: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
 
         val notificationManager =
             getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
-        notificationManager.notify(
-            NOTIF_ID,
-            createNotification(getString(R.string.notif_alarm_triggered))
-        )
+        val notification = createNotification(ALERT_CHANNEL_ID, contentRes)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(!openOnLockScreen)
+        if (openOnLockScreen) {
+            notification.setFullScreenIntent(openMainIntent(), true)
+        }
+        notificationManager.notify(ALERT_NOTIF_ID, notification.build())
     }
 
     private fun cleanUpResources() {
-        AppGuard.phase = AppGuard.Phase.INACTIVE
-
-        if (!::motionDetector.isInitialized) {
-            return
+        if (AppGuard.state.value.phase != UIState.DELAY) {
+            AppGuard.setState(UIState.INACTIVE)
         }
 
         alarmController.stop()
 
         handler.removeCallbacks(calibrationRunnable)
+        handler.removeCallbacks(pendingAlarmRunnable)
 
-        unregisterPowerReceiver() // <-- Désenregistrement propre ici
+        unregisterPowerReceiver()
 
         motionDetector.stop()
 
@@ -182,6 +186,7 @@ class AntiTheftService : Service() {
         }
 
         stopForeground(STOP_FOREGROUND_REMOVE)
+        getSystemService(NotificationManager::class.java).cancel(ALERT_NOTIF_ID)
 
         Log.d(TAG, "Service arrêté.")
     }
@@ -198,27 +203,22 @@ class AntiTheftService : Service() {
         }
     }
 
-    private fun createNotification(content: String): Notification {
+    private fun openMainIntent(): PendingIntent {
         val intent = Intent(this, MainActivity::class.java)
-
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            intent,
-            PendingIntent.FLAG_IMMUTABLE
-        )
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(R.string.notification_title))
-            .setContentText(content)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setContentIntent(pendingIntent)
-            .build()
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        return PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
     }
 
-    private fun createNotificationChannel() {
+    private fun createNotification(channelId: String, contentRes: Int): NotificationCompat.Builder =
+        NotificationCompat.Builder(this, channelId)
+            .setContentTitle(getString(R.string.notification_title))
+            .setContentText(getString(contentRes))
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(openMainIntent())
+
+    private fun createNotificationChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
@@ -227,7 +227,15 @@ class AntiTheftService : Service() {
             )
 
             val manager = getSystemService(NotificationManager::class.java)
-            manager?.createNotificationChannel(channel)
+            val alertChannel = NotificationChannel(
+                ALERT_CHANNEL_ID,
+                getString(R.string.notification_alert_channel_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                setSound(null, null)
+                enableVibration(false)
+            }
+            manager.createNotificationChannels(listOf(channel, alertChannel))
         }
     }
 

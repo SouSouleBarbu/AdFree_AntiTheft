@@ -69,4 +69,10 @@
     <string name="alarm_blocked_ignore_once">Ignorer cette fois</string>
     <string name="alarm_blocked_ignore_always">Toujours Ignorer</string>
     <string name="alarm_blocked_stop_alarm">Arrêter l\'alarme</string>
+    <string name="btn_cancel_alarm">Cancel alarm</string>
+    <string name="status_alarm_pending">Suspicious activity detected</string>
+    <string name="notification_alert_channel_name">Anti-theft alerts</string>
+    <string name="notif_alarm_pending">Suspicious activity detected. Tap to cancel the alarm.</string>
+    <string name="settings_alarm_delay_title">Alarm cancellation delay</string>
+    <string name="settings_alarm_delay_desc">Time to authenticate after detection, before the siren sounds. At 0 s, the siren sounds immediately.</string>
 </resources>
